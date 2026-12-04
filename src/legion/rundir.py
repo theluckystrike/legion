@@ -28,6 +28,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 from collections.abc import Mapping
@@ -427,6 +428,10 @@ def bucket_store(url: str, token: str):
     return HubBucketStore(url, token=token)
 
 
+_VERIFIED_BUCKETS: set[tuple[str, str]] = set()
+_VERIFIED_BUCKETS_LOCK = threading.Lock()
+
+
 def check_bucket(spec: SwarmSpec, env: Mapping[str, str], rep: InitReport) -> Check:
     if not spec.bucket_id:
         return Check("bucket", None, "not set (compute local keeps agents in the run dir)")
@@ -442,9 +447,15 @@ def check_bucket(spec: SwarmSpec, env: Mapping[str, str], rep: InitReport) -> Ch
     try:
         bucket_id = resolve_bucket_id(spec.bucket_id, spec.namespace, hub_api(token))
         b = bucket_store(bucket_id, token)
-        with tempfile.NamedTemporaryFile() as f:
-            b.upload([(Path(f.name), PROBE)])
-        b.delete([PROBE])
+        cache_key = (bucket_id, token)
+        with _VERIFIED_BUCKETS_LOCK:
+            already_verified = cache_key in _VERIFIED_BUCKETS
+        if not already_verified:
+            with tempfile.NamedTemporaryFile() as f:
+                b.upload([(Path(f.name), PROBE)])
+            b.delete([PROBE])
+            with _VERIFIED_BUCKETS_LOCK:
+                _VERIFIED_BUCKETS.add(cache_key)
         found = b.first(f"{spec.swarm}/")
     except HfHubHTTPError as e:
         if e.response.status_code == 404 and "/" in bucket_id:
